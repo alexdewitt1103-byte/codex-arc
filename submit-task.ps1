@@ -6,6 +6,8 @@
 )
 
 $ErrorActionPreference = "Stop"
+. "$PSScriptRoot\arc-common.ps1"
+Initialize-Arc
 $Root = "$env:USERPROFILE\Documents\ARC\ALE"
 $ID = [guid]::NewGuid().ToString()
 
@@ -18,11 +20,6 @@ $Record = [ordered]@{
     task = $Task
 }
 
-$Temp = "$Root\$ID.tmp"
-
-$Record | ConvertTo-Json -Depth 5 |
-    Set-Content $Temp -Encoding UTF8
-
-Move-Item $Temp "$Root\pending\$ID.json"
+Write-ArcJson $Record "$Root\pending\$ID.json"
 
 Write-Host "TASK QUEUED: $ID" -ForegroundColor Green

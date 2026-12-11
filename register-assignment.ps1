@@ -11,6 +11,8 @@
 )
 
 $ErrorActionPreference = "Stop"
+. "$PSScriptRoot\arc-common.ps1"
+Initialize-Arc
 $Root = "$env:USERPROFILE\Documents\ARC\Recovery\assignments"
 $ID = [guid]::NewGuid().ToString()
 
@@ -27,11 +29,6 @@ $Record = [ordered]@{
     last_run_id = ""
 }
 
-$Temp = "$Root\$ID.tmp"
-
-$Record | ConvertTo-Json -Depth 10 |
-    Set-Content $Temp -Encoding UTF8
-
-Move-Item $Temp "$Root\$ID.json"
+Write-ArcJson $Record "$Root\$ID.json"
 
 Write-Host "ASSIGNMENT REGISTERED: $ID"

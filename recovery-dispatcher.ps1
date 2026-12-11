@@ -1,4 +1,6 @@
 ﻿$ErrorActionPreference = "Stop"
+. "$PSScriptRoot\arc-common.ps1"
+Initialize-Arc
 
 $Root = "$env:USERPROFILE\Documents\ARC\Recovery"
 $Now = [DateTimeOffset]::UtcNow
@@ -35,25 +37,29 @@ if ($ProviderAge -gt 15 -or $ProviderAge -lt 0) {
 }
 
 $Candidates = @(
-    Get-ChildItem "$Root\assignments" -Filter "*.json" |
-    ForEach-Object {
-        Get-Content $_.FullName -Raw |
-            ConvertFrom-Json
-    } |
-    Where-Object {
-        $_.status -eq "paused_quota" -and
-        $_.automatic_recovery -eq $true -and
-        $_.recovery_attempts -eq 0 -and
-        $_.authorized_at
-    } |
-    Sort-Object priority, created_at
+    foreach ($file in Get-ChildItem -LiteralPath "$Root\assignments" -Filter '*.json' -File) {
+        $lock = $null
+        try {
+            $id = [guid]$file.BaseName
+            $lock = Enter-ArcLock "assignment-$id"
+            $bytes = [IO.File]::ReadAllBytes($file.FullName)
+            if (-not (Test-ArcProof $id $file.FullName $bytes)) { continue }
+            $r = [Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json
+            $issued = [DateTimeOffset]::Parse($r.authorized_at)
+            $expires = [DateTimeOffset]::Parse($r.authorization_expires_at)
+            if ([guid]$r.assignment_id -eq $id -and $r.status -eq 'paused_quota' -and $r.automatic_recovery -is [bool] -and $r.automatic_recovery -and $null -ne $r.recovery_attempts -and $r.recovery_attempts -eq 0 -and $issued -le [DateTimeOffset]::UtcNow -and $expires -gt [DateTimeOffset]::UtcNow -and ($expires-$issued).TotalMinutes -le 30) { $r }
+        } catch { Write-Warning 'Assignment skipped: invalid or unavailable authorization' }
+        finally { if ($null -ne $lock) { $lock.Dispose() } }
+    }
 )
+$Candidates = @($Candidates | Sort-Object priority, created_at)
 
 if ($Candidates.Count -eq 0) {
     Write-Host "DISPATCH IDLE: No authorized assignments"
     return
 }
 
+if (Test-Path -LiteralPath "$Root\manual-stop.flag") { Write-Host 'DISPATCH HOLD: Manual stop active'; return }
 $Selected = $Candidates[0]
 
 Write-Host "ARC RECOVERY DISPATCHER v1.0"

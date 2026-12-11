@@ -1,4 +1,6 @@
 ﻿$ErrorActionPreference = "Stop"
+. "$PSScriptRoot\arc-common.ps1"
+Initialize-Arc
 
 $Root = "$env:USERPROFILE\Documents\ARC\Recovery"
 

@@ -1,32 +1,11 @@
-﻿
-function Save-QueueJob {
+﻿function Save-QueueJob {
     param($Job, [string]$Path)
-
-    $Temp = "$Path.$([guid]::NewGuid()).tmp"
-
-    try {
-        $Job | ConvertTo-Json -Depth 10 |
-            Set-Content $Temp -Encoding UTF8
-
-        for ($Attempt = 1; $Attempt -le 10; $Attempt++) {
-            try {
-                [System.IO.File]::Replace($Temp, $Path, "$Path.bak")
-                return
-            }
-            catch {
-                if ($Attempt -eq 10) { throw }
-                Start-Sleep -Milliseconds 500
-            }
-        }
-    }
-    finally {
-        if (Test-Path $Temp) {
-            Remove-Item $Temp -ErrorAction SilentlyContinue
-        }
-    }
+    Write-ArcJson $Job $Path
 }
 
 $ErrorActionPreference = "Stop"
+. "$PSScriptRoot\arc-common.ps1"
+Initialize-Arc
 
 $Root = "$env:USERPROFILE\Documents\ARC\ALE"
 $Model = "llama3.2:3b"
@@ -47,13 +26,29 @@ Escalate uncertain assignments.
 
 Write-Host "ALE QUEUE PROCESSOR ONLINE" -ForegroundColor Green
 
+$workerLock = Enter-ArcLock 'queue-worker'
+try {
+    # Singleton ownership: no other upgraded worker can own these jobs.
+    # Never automatically repeat interrupted inference.
+    foreach ($abandoned in Get-ChildItem -LiteralPath "$Root\processing" -Filter '*.json' -File) {
+        try {
+            $job = Get-Content -LiteralPath $abandoned.FullName -Raw | ConvertFrom-Json
+            if ($job.status -eq 'completed' -or $job.status -eq 'failed') {
+                Move-Item -LiteralPath $abandoned.FullName -Destination "$Root\$($job.status)\$($abandoned.Name)" -ErrorAction Stop
+            } else {
+                Move-Item -LiteralPath $abandoned.FullName -Destination "$Root\quarantine\$($abandoned.Name)" -ErrorAction Stop
+            }
+        } catch { Write-Warning "Abandoned job requires manual reconciliation: $($abandoned.Name)" }
+    }
 while ($true) {
+    try { Assert-LocalAllowed } catch { Start-Sleep -Seconds 5; continue }
 
     $Files = Get-ChildItem "$Root\pending" -Filter "*.json" |
         Sort-Object CreationTime
 
     foreach ($File in $Files) {
 
+        try { Assert-LocalAllowed } catch { break }
         $Active = "$Root\processing\$($File.Name)"
         $Job = $null
 
@@ -68,6 +63,8 @@ while ($true) {
             $Job = Get-Content $Active -Raw | ConvertFrom-Json
 
             $Job.status = "processing"
+            $Job | Add-Member NoteProperty worker_pid $PID -Force
+            $Job | Add-Member NoteProperty claimed_at ([DateTimeOffset]::UtcNow.ToString("o")) -Force
 
             Save-QueueJob -Job $Job -Path $Active
 
@@ -94,12 +91,7 @@ while ($true) {
 
             $Timer = [Diagnostics.Stopwatch]::StartNew()
 
-            $Response = Invoke-RestMethod `
-                -Uri $Endpoint `
-                -Method Post `
-                -ContentType "application/json" `
-                -Body $Body `
-                -TimeoutSec 300
+            $Response = Invoke-ArcLocal $Body
 
             $Timer.Stop()
 
@@ -126,23 +118,26 @@ while ($true) {
         }
         catch {
             $Reason = $_.Exception.Message
-
-            if ($null -ne $Job) {
-                $Job.status = "failed"
-                $Job | Add-Member NoteProperty error $Reason -Force
-
-                Save-QueueJob -Job $Job -Path $Active
+            # A completed job whose final move failed must not be rewritten as failed.
+            $saved = $false
+            if ($null -ne $Job -and $Job.status -ne 'completed') {
+                try {
+                    $Job.status = 'failed'
+                    $Job | Add-Member NoteProperty error 'Job interrupted or failed; manual review required' -Force
+                    Save-QueueJob -Job $Job -Path $Active
+                    $saved = $true
+                } catch { Write-Warning "Failure status not saved: $($File.Name)" }
             }
-
-            if (Test-Path $Active) {
-                Move-Item $Active "$Root\failed\$($File.Name)"
+            if ($saved) {
+                try { Move-Item -LiteralPath $Active -Destination "$Root\failed\$($File.Name)" -ErrorAction Stop }
+                catch { Write-Warning "Failure move deferred: $($File.Name)" }
             }
+            else { Write-Warning "Job retained for manual reconciliation: $($File.Name)" }
 
-            Write-Host "FAILED: $Reason" -ForegroundColor Red
+            Write-Host "FAILED: $($File.Name)" -ForegroundColor Red
         }
     }
 
     Start-Sleep -Seconds 5
 }
-
-
+} finally { $workerLock.Dispose() }

@@ -4,6 +4,8 @@
 )
 
 $ErrorActionPreference = "Stop"
+. "$PSScriptRoot\arc-common.ps1"
+Initialize-Arc
 
 $Model = "llama3.2:3b"
 $Endpoint = "http://127.0.0.1:11434/api/chat"
@@ -48,12 +50,7 @@ Write-Host "ALE | ATLAS PROCESSING" -ForegroundColor Cyan
 $Timer = [System.Diagnostics.Stopwatch]::StartNew()
 
 try {
-    $Response = Invoke-RestMethod `
-        -Uri $Endpoint `
-        -Method Post `
-        -ContentType "application/json" `
-        -Body $Body `
-        -TimeoutSec 300
+    $Response = Invoke-ArcLocal $Body
 
     $Timer.Stop()
 
