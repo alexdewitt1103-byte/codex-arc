@@ -1,4 +1,6 @@
 ﻿$ErrorActionPreference = "Stop"
+. "$PSScriptRoot\arc-common.ps1"
+Initialize-Arc
 
 $Root = "$env:USERPROFILE\Documents\ARC"
 $Recovery = "$Root\Recovery"
@@ -23,6 +25,8 @@ function Write-RecoveryEvent {
         Add-Content $LogFile -Encoding UTF8
 }
 
+$ControllerLock = Enter-ArcLock "controller"
+try {
 $PreviousStatus = ""
 
 Write-RecoveryEvent "Recovery controller started" "STARTUP"
@@ -36,7 +40,7 @@ while ($true) {
     $SeenAt = $null
 
     try {
-        $Data = Get-Content $UsageFile -Raw |
+        $Data = Get-Content $UsageFile -Raw -Encoding UTF8 |
             ConvertFrom-Json
 
         $Account = $Data.providers.codex.primary
@@ -61,6 +65,9 @@ while ($true) {
                     throw "Incomplete usage window"
                 }
 
+                if ($Window.usedPct -is [string] -or $Window.usedPct -is [bool] -or $Window.usedPct -is [array]) { throw "Invalid usage percentage" }
+                $used = [double]$Window.usedPct
+                if ([double]::IsNaN($used) -or [double]::IsInfinity($used) -or $used -lt 0 -or $used -gt 100) { throw "Invalid usage percentage" }
                 $Reset = [DateTimeOffset]::FromUnixTimeMilliseconds(
                     [long]$Window.resetsAt
                 )
@@ -154,19 +161,7 @@ else {
     }
 
     try {
-        $Temp = "$StateFile.tmp"
-
-        $State | ConvertTo-Json -Depth 10 |
-            Set-Content $Temp -Encoding UTF8
-
-        if (Test-Path $StateFile) {
-            [System.IO.File]::Replace(
-                $Temp, $StateFile, "$StateFile.bak"
-            )
-        }
-        else {
-            Move-Item $Temp $StateFile
-        }
+        Write-ArcJson $State $StateFile
 
         if ($Status -ne $PreviousStatus) {
             Write-RecoveryEvent $Reason $Status
@@ -182,4 +177,4 @@ else {
 
     Start-Sleep -Seconds 60
 }
-
+} finally { $ControllerLock.Dispose() }

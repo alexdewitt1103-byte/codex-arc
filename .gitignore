@@ -1,0 +1,24 @@
+
+# CODEX CON-027 Credential Protection
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.pfx
+credentials.json
+secrets.json
+secrets/
+vault/
+
+# CON-027 Credential Protection
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.pfx
+credentials.json
+secrets.json
+secrets/
+vault/

@@ -1,32 +1,11 @@
-﻿
-function Save-QueueJob {
+﻿function Save-QueueJob {
     param($Job, [string]$Path)
-
-    $Temp = "$Path.$([guid]::NewGuid()).tmp"
-
-    try {
-        $Job | ConvertTo-Json -Depth 10 |
-            Set-Content $Temp -Encoding UTF8
-
-        for ($Attempt = 1; $Attempt -le 10; $Attempt++) {
-            try {
-                [System.IO.File]::Replace($Temp, $Path, "$Path.bak")
-                return
-            }
-            catch {
-                if ($Attempt -eq 10) { throw }
-                Start-Sleep -Milliseconds 500
-            }
-        }
-    }
-    finally {
-        if (Test-Path $Temp) {
-            Remove-Item $Temp -ErrorAction SilentlyContinue
-        }
-    }
+    Write-ArcJson $Job $Path
 }
 
 $ErrorActionPreference = "Stop"
+. "$PSScriptRoot\arc-common.ps1"
+Initialize-Arc
 
 $Root = "$env:USERPROFILE\Documents\ARC\ALE"
 $Model = "llama3.2:3b"
@@ -47,13 +26,41 @@ Escalate uncertain assignments.
 
 Write-Host "ALE QUEUE PROCESSOR ONLINE" -ForegroundColor Green
 
+$workerLock = Enter-ArcLock 'queue-worker'
+try {
+    # Singleton ownership: no other upgraded worker can own these jobs.
+    # Never automatically repeat interrupted inference.
+    foreach ($abandoned in Get-ChildItem -LiteralPath "$Root\processing" -Filter '*.json' -File) {
+        $job = $null
+        try {
+            $raw = Get-Content -LiteralPath $abandoned.FullName -Raw -Encoding UTF8
+            if ([string]::IsNullOrWhiteSpace($raw) -or -not $raw.TrimStart().StartsWith('{')) { throw 'Invalid job JSON object' }
+            $job = $raw | ConvertFrom-Json -ErrorAction Stop
+            if ($job -isnot [pscustomobject]) { throw 'Invalid job JSON object' }
+        } catch {
+            try {
+                [IO.File]::Move($abandoned.FullName, (Join-Path "$Root\quarantine" $abandoned.Name))
+                Write-Warning "INVALID_JOB_JSON quarantined: $($abandoned.Name)"
+            } catch { Write-Warning "Unreadable job retained for manual reconciliation: $($abandoned.Name)" }
+            continue
+        }
+        try {
+            if ($job.status -eq 'completed' -or $job.status -eq 'failed') {
+                Move-Item -LiteralPath $abandoned.FullName -Destination "$Root\$($job.status)\$($abandoned.Name)" -ErrorAction Stop
+            } else {
+                Move-Item -LiteralPath $abandoned.FullName -Destination "$Root\quarantine\$($abandoned.Name)" -ErrorAction Stop
+            }
+        } catch { Write-Warning "Abandoned job requires manual reconciliation: $($abandoned.Name)" }
+    }
 while ($true) {
+    try { Assert-LocalAllowed } catch { Start-Sleep -Seconds 5; continue }
 
     $Files = Get-ChildItem "$Root\pending" -Filter "*.json" |
         Sort-Object CreationTime
 
     foreach ($File in $Files) {
 
+        try { Assert-LocalAllowed } catch { break }
         $Active = "$Root\processing\$($File.Name)"
         $Job = $null
 
@@ -64,19 +71,30 @@ while ($true) {
             continue
         }
 
+        $Stage = 'parse'
         try {
-            $Job = Get-Content $Active -Raw | ConvertFrom-Json
+            $raw = Get-Content -LiteralPath $Active -Raw -Encoding UTF8
+            if ([string]::IsNullOrWhiteSpace($raw) -or -not $raw.TrimStart().StartsWith('{')) { throw 'Invalid job JSON object' }
+            $Job = $raw | ConvertFrom-Json -ErrorAction Stop
+            if ($Job -isnot [pscustomobject]) { $Job = $null; throw 'Invalid job JSON object' }
+            $Stage = 'validate'
+            if ($Job.task -isnot [string] -or [string]::IsNullOrWhiteSpace($Job.task) -or $Job.status -ne 'pending') { throw 'Invalid job data' }
 
+            $Stage = 'save'
             $Job.status = "processing"
+            $Job | Add-Member NoteProperty worker_pid $PID -Force
+            $Job | Add-Member NoteProperty claimed_at ([DateTimeOffset]::UtcNow.ToString("o")) -Force
 
             Save-QueueJob -Job $Job -Path $Active
 
             Write-Host "PROCESSING: $($Job.task_id)" -ForegroundColor Cyan
 
+            $Stage = 'size'
             if ($Job.task.Length -gt 8000) {
                 throw "Task too large. Split into smaller assignments."
             }
 
+            $Stage = 'inference'
             $Body = @{
                 model = $Model
                 stream = $false
@@ -94,12 +112,7 @@ while ($true) {
 
             $Timer = [Diagnostics.Stopwatch]::StartNew()
 
-            $Response = Invoke-RestMethod `
-                -Uri $Endpoint `
-                -Method Post `
-                -ContentType "application/json" `
-                -Body $Body `
-                -TimeoutSec 300
+            $Response = Invoke-ArcLocal $Body
 
             $Timer.Stop()
 
@@ -108,6 +121,7 @@ while ($true) {
                 throw "Incomplete or empty model response."
             }
 
+            $Stage = 'save'
             $Job.status = "completed"
 
             $Job | Add-Member NoteProperty result $Response.message.content -Force
@@ -118,31 +132,42 @@ while ($true) {
 
             Save-QueueJob -Job $Job -Path $Active
 
-            Move-Item $Active "$Root\completed\$($File.Name)"
+            $Stage = 'move'
+            Move-Item -LiteralPath $Active -Destination "$Root\completed\$($File.Name)" -ErrorAction Stop
 
             Write-Host "COMPLETED: $($Job.task_id)" -ForegroundColor Green
             Write-Host $Job.result
 
         }
         catch {
-            $Reason = $_.Exception.Message
-
-            if ($null -ne $Job) {
-                $Job.status = "failed"
-                $Job | Add-Member NoteProperty error $Reason -Force
-
-                Save-QueueJob -Job $Job -Path $Active
+            $Category = Get-ArcQueueErrorCategory $Stage $_.Exception
+            if ($Stage -eq 'parse' -or $Stage -eq 'validate') {
+                try {
+                    [IO.File]::Move($Active, (Join-Path "$Root\quarantine" $File.Name))
+                    Write-Warning "$Category quarantined: $($File.Name)"
+                } catch { Write-Warning "$Category retained for manual reconciliation: $($File.Name)" }
+                continue
             }
-
-            if (Test-Path $Active) {
-                Move-Item $Active "$Root\failed\$($File.Name)"
+            # A completed job whose final move failed must not be rewritten as failed.
+            $saved = $false
+            if ($null -ne $Job -and $Job.status -ne 'completed') {
+                try {
+                    $Job.status = 'failed'
+                    $Job | Add-Member NoteProperty error $Category -Force
+                    Save-QueueJob -Job $Job -Path $Active
+                    $saved = $true
+                } catch { Write-Warning "Failure status not saved: $($File.Name)" }
             }
+            if ($saved) {
+                try { Move-Item -LiteralPath $Active -Destination "$Root\failed\$($File.Name)" -ErrorAction Stop }
+                catch { Write-Warning "Failure move deferred: $($File.Name)" }
+            }
+            else { Write-Warning "Job retained for manual reconciliation: $($File.Name)" }
 
-            Write-Host "FAILED: $Reason" -ForegroundColor Red
+            Write-Host "FAILED: $($File.Name) [$Category]" -ForegroundColor Red
         }
     }
 
     Start-Sleep -Seconds 5
 }
-
-
+} finally { $workerLock.Dispose() }

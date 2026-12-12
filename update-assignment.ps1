@@ -12,15 +12,19 @@
 )
 
 $ErrorActionPreference = "Stop"
+. "$PSScriptRoot\arc-common.ps1"
+Initialize-Arc
 
 $Root = "$env:USERPROFILE\Documents\ARC\Recovery\assignments"
 $Path = "$Root\$ID.json"
 
+$lock = Enter-ArcLock "assignment-$ID"
+try {
 if (-not (Test-Path $Path)) {
     throw "Assignment not found"
 }
 
-$Record = Get-Content $Path -Raw | ConvertFrom-Json
+$Record = Get-Content $Path -Raw -Encoding UTF8 | ConvertFrom-Json
 
 if ($Record.status -eq "completed") {
     throw "Completed assignments cannot be reopened"
@@ -39,14 +43,12 @@ if ($PSBoundParameters.ContainsKey("RunID")) {
 $Record | Add-Member -NotePropertyName updated_at `
     -NotePropertyValue (Get-Date).ToString("o") -Force
 
-$Temp = "$Path.$([guid]::NewGuid()).tmp"
-
-$Record | ConvertTo-Json -Depth 10 |
-    Set-Content $Temp -Encoding UTF8
-
-[System.IO.File]::Replace(
-    $Temp, $Path, "$Path.bak"
-)
+Remove-ArcProof $ID
+$Record.automatic_recovery = $false
+$Record | Add-Member NoteProperty authorized_at $null -Force
+$Record | Add-Member NoteProperty authorization_expires_at $null -Force
+Write-ArcJson $Record $Path
 
 Write-Host "ASSIGNMENT UPDATED: $ID"
 Write-Host "STATUS: $Status"
+} finally { $lock.Dispose() }
