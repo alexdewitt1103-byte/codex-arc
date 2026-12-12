@@ -40,7 +40,7 @@ while ($true) {
     $SeenAt = $null
 
     try {
-        $Data = Get-Content $UsageFile -Raw |
+        $Data = Get-Content $UsageFile -Raw -Encoding UTF8 |
             ConvertFrom-Json
 
         $Account = $Data.providers.codex.primary

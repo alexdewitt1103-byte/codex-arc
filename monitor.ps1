@@ -10,7 +10,7 @@ while ($true) {
     Write-Host "Local time: $(Get-Date)"
 
     try {
-        $data = Get-Content $path -Raw | ConvertFrom-Json
+        $data = Get-Content $path -Raw -Encoding UTF8 | ConvertFrom-Json
 
         foreach ($provider in $data.providers.PSObject.Properties) {
             foreach ($account in $provider.Value.PSObject.Properties) {

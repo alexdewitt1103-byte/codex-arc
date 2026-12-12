@@ -13,7 +13,7 @@ $Path = "$Root\assignments\$ID.json"
 $lock = Enter-ArcLock "assignment-$ID"
 try {
     if (Test-Path -LiteralPath "$Root\manual-stop.flag") { throw 'Manual stop active' }
-    $Record = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
+    $Record = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
     if ([guid]$Record.assignment_id -ne $ID -or $Record.status -ne 'paused_quota' -or $null -eq $Record.recovery_attempts -or $Record.recovery_attempts -ne 0) { throw 'Assignment not eligible' }
     Remove-ArcProof $ID
     $Record.automatic_recovery = $true

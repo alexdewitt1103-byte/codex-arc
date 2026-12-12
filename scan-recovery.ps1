@@ -4,7 +4,7 @@ Initialize-Arc
 
 $Root = "$env:USERPROFILE\Documents\ARC\Recovery"
 
-$State = Get-Content "$Root\state.json" -Raw |
+$State = Get-Content "$Root\state.json" -Raw -Encoding UTF8 |
     ConvertFrom-Json
 
 $Age = ([DateTimeOffset]::UtcNow -
@@ -28,7 +28,7 @@ if ($State.cloud_eligible -ne $true) {
 $Assignments = @(
     Get-ChildItem "$Root\assignments" -Filter "*.json" |
     ForEach-Object {
-        Get-Content $_.FullName -Raw |
+        Get-Content $_.FullName -Raw -Encoding UTF8 |
             ConvertFrom-Json
     }
 )

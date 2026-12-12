@@ -5,7 +5,7 @@ Initialize-Arc
 $Root = "$env:USERPROFILE\Documents\ARC\Recovery"
 $Now = [DateTimeOffset]::UtcNow
 
-$State = Get-Content "$Root\state.json" -Raw |
+$State = Get-Content "$Root\state.json" -Raw -Encoding UTF8 |
     ConvertFrom-Json
 
 $Age = ($Now -

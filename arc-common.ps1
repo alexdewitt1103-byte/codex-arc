@@ -34,20 +34,25 @@ function Write-ArcJson($Value, [string]$Path, [string]$Serialized = "") {
 }
 function Assert-LocalAllowed {
     if (Test-Path -LiteralPath "$script:ArcRecovery\manual-stop.flag") { throw 'ARC local hold: manual stop' }
-    $s = Get-Content -LiteralPath "$script:ArcRecovery\state.json" -Raw | ConvertFrom-Json
+    $s = Get-Content -LiteralPath "$script:ArcRecovery\state.json" -Raw -Encoding UTF8 | ConvertFrom-Json
     $age = ([DateTimeOffset]::UtcNow - [DateTimeOffset]::Parse($s.checked_at)).TotalSeconds
     if ($age -lt 0 -or $age -gt 120 -or $s.local_processing_allowed -isnot [bool] -or -not $s.local_processing_allowed -or $s.status -eq 'HOLD_MANUAL') { throw 'ARC local hold: invalid, stale or denied state' }
 }
 function Assert-ArcResponse($Response) {
     if ($Response.done -isnot [bool] -or -not $Response.done -or $Response.done_reason -ne 'stop' -or $Response.message.content -isnot [string] -or [string]::IsNullOrWhiteSpace($Response.message.content)) { throw 'Incomplete or empty model response' }
 }
-function Invoke-ArcLocal([string]$Body) {
+function New-ArcLocalHttpClient {
     Add-Type -AssemblyName System.Net.Http
-    Assert-LocalAllowed
     $handler = New-Object System.Net.Http.HttpClientHandler
     $handler.AllowAutoRedirect = $false
     $handler.UseProxy = $false
     $client = New-Object System.Net.Http.HttpClient -ArgumentList $handler
+    $client.Timeout = [TimeSpan]::FromSeconds(300)
+    return $client
+}
+function Invoke-ArcLocal([string]$Body) {
+    Assert-LocalAllowed
+    $client = New-ArcLocalHttpClient
     $cancel = New-Object System.Threading.CancellationTokenSource
     $content = New-Object System.Net.Http.StringContent -ArgumentList $Body, ([Text.Encoding]::UTF8), 'application/json'
     $response = $null
@@ -68,6 +73,21 @@ function Invoke-ArcLocal([string]$Body) {
         if ($null -ne $response) { $response.Dispose() }
         $content.Dispose(); $client.Dispose(); $cancel.Dispose()
     }
+}
+function Get-ArcQueueErrorCategory([string]$Stage, [System.Exception]$Exception) {
+    if ($Stage -eq 'parse') { return 'INVALID_JOB_JSON' }
+    if ($Stage -eq 'validate') { return 'INVALID_JOB_DATA' }
+    if ($Stage -eq 'size') { return 'TASK_TOO_LARGE' }
+    if ($Stage -eq 'save') { return 'JOB_SAVE_FAILED' }
+    if ($Stage -eq 'move') { return 'JOB_MOVE_FAILED' }
+    for ($e = $Exception; $null -ne $e; $e = $e.InnerException) {
+        if ($e.Message -eq 'ARC local hold: manual stop') { return 'MANUAL_STOP' }
+        if ($e.Message -eq 'ARC local hold: invalid, stale or denied state') { return 'LOCAL_STATE_DENIED' }
+        if ($e.Message -eq 'Incomplete or empty model response' -or $e.Message -eq 'Incomplete or empty model response.') { return 'INCOMPLETE_RESPONSE' }
+        if ($e -is [System.OperationCanceledException] -or $e -is [System.TimeoutException]) { return 'MODEL_TIMEOUT_OR_CANCELLED' }
+        if ($e.GetType().FullName -eq 'System.Net.Http.HttpRequestException' -or $e -is [System.Net.WebException]) { return 'MODEL_REQUEST_FAILED' }
+    }
+    return 'JOB_FAILED_REVIEW_REQUIRED'
 }
 function Get-ArcProofPath([guid]$ID) { Join-Path $script:ArcPrivate "$ID.proof" }
 function Remove-ArcProof([guid]$ID) {

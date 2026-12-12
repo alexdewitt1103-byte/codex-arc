@@ -24,7 +24,7 @@ if (-not (Test-Path $Path)) {
     throw "Assignment not found"
 }
 
-$Record = Get-Content $Path -Raw | ConvertFrom-Json
+$Record = Get-Content $Path -Raw -Encoding UTF8 | ConvertFrom-Json
 
 if ($Record.status -eq "completed") {
     throw "Completed assignments cannot be reopened"
